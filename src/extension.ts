@@ -11,6 +11,8 @@ import * as wikis from './wiki/registry';
 import {SessionStore} from './sessions/store';
 import {SessionManager, type SessionMeta} from './sessions/manager';
 import {removeOrphanTemps} from './sessions/temps';
+import {mergeLensProvider, OPEN_MERGE_EDITOR_COMMAND} from './sessions/mergeLens';
+import {listSessionSidecars} from './sessions/sidecars';
 import {createSessionController, type SessionController} from './sessions/controller';
 import {
   expandTemplates,
@@ -28,6 +30,8 @@ let sessionManager: SessionManager | null = null;
 let sessionController: SessionController | null = null;
 const dirtyTimers = new Map<string, NodeJS.Timeout>();
 const syncTimers = new Map<string, NodeJS.Timeout>();
+
+const mergeLensEmitter = new vscode.EventEmitter<void>();
 
 const SILENT_CLOSE_MS = 2000;
 const silentCloses = new Map<string, number>();
@@ -268,9 +272,7 @@ async function discardDraft(
 ): Promise<void> {
   clearDirty(fsPath);
   sessionManager?.remove(sessionId);
-  try {
-    await fs.promises.unlink(fsPath);
-  } catch {}
+  await deleteSessionFiles(fsPath);
   maybeRefreshTemplates();
   updateStatus();
   vscode.window.setStatusBarMessage(message, 5000);
@@ -357,6 +359,15 @@ function syncRestoredSessions(): void {
   }
 }
 
+/** Remove a session file together with its base snapshot and merge inputs. */
+async function deleteSessionFiles(fsPath: string): Promise<void> {
+  for (const file of [fsPath, ...listSessionSidecars(fsPath)]) {
+    try {
+      await fs.promises.unlink(file);
+    } catch {}
+  }
+}
+
 async function closeAndDelete(fsPath: string): Promise<void> {
   const doc = vscode.workspace.textDocuments.find(
     document => document.uri.fsPath === fsPath,
@@ -367,9 +378,7 @@ async function closeAndDelete(fsPath: string): Promise<void> {
     } catch {}
   }
   await closeEditor(fsPath);
-  try {
-    await fs.promises.unlink(fsPath);
-  } catch {}
+  await deleteSessionFiles(fsPath);
   maybeRefreshTemplates();
 }
 
@@ -527,6 +536,7 @@ function activate(context: vscode.ExtensionContext): void {
     clearDirty,
     getLanguageFeatures: () => languageFeatures ?? undefined,
     previewTextFor,
+    onMergePendingChanged: () => mergeLensEmitter.fire(),
   });
   languageFeatures = registerLanguageFeatures(context, {
     navigateEdit: request => sessionController!.navigate(request),
@@ -761,6 +771,29 @@ function activate(context: vscode.ExtensionContext): void {
         );
       }
     }),
+    vscode.commands.registerCommand(OPEN_MERGE_EDITOR_COMMAND, async (fsPath?: unknown) => {
+      const target = typeof fsPath === 'string'
+        ? fsPath
+        : vscode.window.activeTextEditor?.document.uri.fsPath;
+      const sessionId = target ? sessionManager?.idForPath(target) : undefined;
+      const opened = sessionId
+        ? await sessionController?.resolveInMergeEditor(sessionId)
+        : false;
+      if (!opened) {
+        vscode.window.showInformationMessage(
+          vscode.l10n.t(
+            'WikiPreviewer: The merge editor is not available for this file (no merge inputs, or the editor command is missing).',
+          ),
+        );
+      }
+    }),
+    vscode.languages.registerCodeLensProvider(
+      {scheme: 'file'},
+      mergeLensProvider(
+        fsPath => sessionManager?.forPath(fsPath),
+        mergeLensEmitter.event,
+      ),
+    ),
     vscode.commands.registerCommand('wiki-previewer.status', () => {
       const connected = bridge?.connectionCount || 0;
       vscode.window.showInformationMessage(
@@ -773,7 +806,15 @@ function activate(context: vscode.ExtensionContext): void {
       );
     }),
     vscode.workspace.onDidSaveTextDocument(doc => {
-      if (!sessionManager?.idForPath(doc.uri.fsPath)) return;
+      const savedSessionId = sessionManager?.idForPath(doc.uri.fsPath);
+      if (!savedSessionId) return;
+      const savedMeta = sessionManager?.get(savedSessionId);
+      if (savedMeta?.mergePending && !/^<<<<<<< /mu.test(doc.getText())) {
+        savedMeta.mergePending = false;
+        savedMeta.mergeRemoteLabel = undefined;
+        sessionManager?.persist();
+        mergeLensEmitter.fire();
+      }
       const overrides = templateOverrides();
       push(doc, overrides);
       notifyDirty(doc);

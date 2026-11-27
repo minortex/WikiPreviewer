@@ -6,6 +6,7 @@ import type {WikiRecord} from '../wiki/registry';
 export interface StoredSession {
   sessionId: string;
   fsPath: string;
+  basePath?: string;
   title: string;
   wiki: WikiRecord;
   revid?: number;
@@ -19,6 +20,8 @@ export interface StoredSession {
   originalHash?: string;
   /** Close the browser page after the save is confirmed. */
   closePageOnConfirm?: boolean;
+  mergePending?: boolean;
+  mergeRemoteLabel?: string;
 }
 
 export class SessionStore {

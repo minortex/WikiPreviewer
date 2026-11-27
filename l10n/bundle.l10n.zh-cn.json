@@ -79,5 +79,9 @@
   "WikiPreviewer: There are no drafts to restore.": "WikiPreviewer: 没有可恢复的草稿。",
   "Select the draft to restore": "选择要恢复的草稿",
   "WikiPreviewer: The draft file does not exist; cannot restore.": "WikiPreviewer: 草稿文件不存在，无法恢复。",
-  "WikiPreviewer: Restored the draft for {0}.": "WikiPreviewer: 已恢复 {0} 的草稿。"
+  "WikiPreviewer: Restored the draft for {0}.": "WikiPreviewer: 已恢复 {0} 的草稿。",
+  "VS Code local version": "VSCode 本地版本",
+  "Resolve in Merge Editor": "在合并编辑器中解决",
+  "WikiPreviewer: Edit conflict detected. Conflict markers were written to the editor; run \"Resolve in Merge Editor\" or resolve them by hand, then submit again.": "WikiPreviewer: 检测到编辑冲突，已在编辑器中写入冲突标记。可运行「在合并编辑器中解决」，或手动处理标记后再提交。",
+  "WikiPreviewer: The merge editor is not available for this file (no merge inputs, or the editor command is missing).": "WikiPreviewer: 无法为该文件打开合并编辑器（缺少合并输入，或编辑器命令不存在）。"
 }

@@ -35,3 +35,21 @@ test('orphan temp cleanup keeps referenced files and recent writes', async () =>
   assert.equal(fs.existsSync(other), true);
   fs.rmSync(root, {recursive: true, force: true});
 });
+
+test('orphan merge sidecars are removed with their session file', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mwe-sidecars-'));
+  const live = makeTemp(root, 'wiki.example', 'Live.20260101-120000.wiki', OLD);
+  const liveBase = makeTemp(root, 'wiki.example', 'Live.20260101-120000.wiki.base', OLD);
+  const goneBase = makeTemp(root, 'wiki.example', 'Gone.20260101-120000.wiki.base', OLD);
+  const goneLocal = makeTemp(root, 'wiki.example', 'Gone.20260101-120000.wiki.local', OLD);
+  const recentRemote = makeTemp(
+    root, 'wiki.example', 'Gone.20260101-120000.wiki.remote', new Date(),
+  );
+
+  const removed = await removeOrphanTemps(root, [live]);
+
+  assert.deepEqual(removed.sort(), [goneBase, goneLocal].sort());
+  assert.equal(fs.existsSync(liveBase), true);
+  assert.equal(fs.existsSync(recentRemote), true);
+  fs.rmSync(root, {recursive: true, force: true});
+});

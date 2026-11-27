@@ -9,6 +9,7 @@ import type {WikiRecord, WikiRegistry} from '../wiki/registry';
 import {normalizeOrigin} from '../wiki/config';
 import type {LanguageFeatures, NavigateEditRequest} from '../language/features';
 import {markConflict} from './conflict';
+import {sessionBasePath, sessionMergeInputPaths} from './sidecars';
 import type {
   ConflictMessage,
   FinishMessage,
@@ -38,6 +39,8 @@ export interface SessionControllerDeps {
   getLanguageFeatures(): LanguageFeatures | undefined;
   /** Text to render with locally edited templates transcluded, if any. */
   previewTextFor(meta: SessionMeta, text: string): string | undefined;
+  /** Refresh editor affordances (e.g. the resolve code lens). */
+  onMergePendingChanged?(): void;
 }
 
 export interface SaveOutcome {
@@ -51,6 +54,8 @@ export interface SessionController {
   markSaved(sessionId: string): void;
   markSaveFailed(sessionId: string): void;
   handleConflict(msg: ConflictMessage): Promise<void>;
+  /** Open the workbench three-way merge editor for a conflicted session. */
+  resolveInMergeEditor(sessionId: string): Promise<boolean>;
   confirmSaved(msg: SaveConfirmedMessage, ws: SocketLike): Promise<void>;
   registerWiki(msg: RegisterWikiMessage, ws: SocketLike): Promise<void>;
   query(msg: SessionQueryMessage, ws: SocketLike): Promise<void>;
@@ -115,6 +120,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     clearDirty,
     getLanguageFeatures,
     previewTextFor,
+    onMergePendingChanged,
   } = deps;
 
   const saveFailures = new Set<string>();
@@ -151,6 +157,15 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     const fsPath = path.join(dir, `${safeName(msg.title)}.${stamp()}.wiki`);
 
     await fs.promises.writeFile(fsPath, msg.text, 'utf8');
+    // The merge base is the text this session started from; keep a copy so a
+    // later conflict can be resolved three-way instead of with inline markers.
+    let basePath: string | undefined;
+    try {
+      basePath = sessionBasePath(fsPath);
+      await fs.promises.writeFile(basePath, msg.text, 'utf8');
+    } catch {
+      basePath = undefined;
+    }
     let doc = await vscode.workspace.openTextDocument(vscode.Uri.file(fsPath));
     const language = getLanguageFeatures();
     if (language) {
@@ -163,6 +178,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
 
     const meta: SessionMeta = {
       fsPath,
+      basePath,
       sockets: new Set([ws]),
       title: msg.title,
       wiki,
@@ -251,12 +267,110 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
 
   function markSaved(sessionId: string): void {
     saveFailures.delete(sessionId);
-    if (!sessionManager.get(sessionId)) return;
+    const meta = sessionManager.get(sessionId);
+    if (!meta) return;
+    clearMergePending(meta);
     sessionManager.markAwaitingConfirm(sessionId);
+  }
+
+  function clearMergePending(meta: SessionMeta): void {
+    if (!meta.mergePending) return;
+    meta.mergePending = false;
+    sessionManager.persist();
+    onMergePendingChanged?.();
   }
 
   function markSaveFailed(sessionId: string): void {
     if (sessionManager.get(sessionId)) saveFailures.add(sessionId);
+  }
+
+  /**
+   * Snapshot the two sides of a conflict so the merge editor can be opened
+   * later, on the user's terms. Returns false when no usable base exists.
+   */
+  async function prepareMergeInputs(
+    meta: SessionMeta,
+    local: string,
+    remote: string,
+  ): Promise<boolean> {
+    const basePath = meta.basePath;
+    if (!basePath) return false;
+    try {
+      await fs.promises.access(basePath);
+    } catch {
+      return false;
+    }
+    const {local: localPath, remote: remotePath} = sessionMergeInputPaths(meta.fsPath);
+    try {
+      await fs.promises.writeFile(localPath, local, 'utf8');
+      await fs.promises.writeFile(remotePath, remote, 'utf8');
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Open the workbench three-way merge editor for a conflicted session.
+   *
+   * `_open.mergeEditor` is an internal command (leading underscore, not in the
+   * command palette) but it only needs four URIs. The session file is the
+   * result, so the merge writes into the very text model this extension reads
+   * from and pushes to the browser; the inputs are the snapshots taken when
+   * the conflict was detected.
+   */
+  async function openMergeEditor(meta: SessionMeta): Promise<boolean> {
+    const basePath = meta.basePath;
+    if (!basePath) return false;
+    const {local: localPath, remote: remotePath} = sessionMergeInputPaths(meta.fsPath);
+    try {
+      await Promise.all([
+        fs.promises.access(basePath),
+        fs.promises.access(localPath),
+        fs.promises.access(remotePath),
+      ]);
+    } catch {
+      return false;
+    }
+    const commands = vscode.commands;
+    if (
+      typeof commands?.getCommands !== 'function' ||
+      typeof commands?.executeCommand !== 'function'
+    ) {
+      return false;
+    }
+    let available: string[];
+    try {
+      // `filterInternal: true` drops underscore-prefixed commands, which is
+      // exactly the one we need, so ask for the unfiltered list.
+      available = await commands.getCommands();
+    } catch {
+      return false;
+    }
+    if (!available.includes('_open.mergeEditor')) return false;
+    try {
+      await commands.executeCommand('_open.mergeEditor', {
+        base: vscode.Uri.file(basePath),
+        input1: {
+          uri: vscode.Uri.file(remotePath),
+          title: meta.mergeRemoteLabel ?? vscode.l10n.t('Site latest revision'),
+        },
+        input2: {uri: vscode.Uri.file(localPath), title: vscode.l10n.t('VS Code local version')},
+        output: vscode.Uri.file(meta.fsPath),
+      });
+    } catch (error) {
+      console.error(
+        `WikiPreviewer: failed to open the merge editor: ${errorMessage(error)}`,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  async function resolveInMergeEditor(sessionId: string): Promise<boolean> {
+    const meta = sessionManager.get(sessionId);
+    if (!meta) return false;
+    return openMergeEditor(meta);
   }
 
   async function handleConflict(msg: ConflictMessage): Promise<void> {
@@ -286,8 +400,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     const label = msg.remoteRevid
       ? vscode.l10n.t('Site latest revision (rev {0})', String(msg.remoteRevid))
       : vscode.l10n.t('Site latest revision');
-    const merged = markConflict(local, msg.remoteText, label);
-    if (merged === local) {
+    if (local === msg.remoteText) {
       vscode.window.showWarningMessage(
         vscode.l10n.t(
           'WikiPreviewer: The submission conflicted, but the local content matches the latest site content.',
@@ -295,6 +408,8 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
       );
       return;
     }
+    const mergeReady = await prepareMergeInputs(meta, local, msg.remoteText);
+    const merged = markConflict(local, msg.remoteText, label);
     const edit = new vscode.WorkspaceEdit();
     edit.replace(
       doc.uri,
@@ -311,10 +426,18 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
       return;
     }
     await vscode.window.showTextDocument(doc, {preview: false});
+    meta.mergePending = mergeReady;
+    meta.mergeRemoteLabel = mergeReady ? label : undefined;
+    sessionManager.persist();
+    onMergePendingChanged?.();
     vscode.window.showWarningMessage(
-      vscode.l10n.t(
-        'WikiPreviewer: Edit conflict detected; the local and latest site versions were written to the editor. Resolve the markers and submit again.',
-      ),
+      mergeReady
+        ? vscode.l10n.t(
+            'WikiPreviewer: Edit conflict detected. Conflict markers were written to the editor; run "Resolve in Merge Editor" or resolve them by hand, then submit again.',
+          )
+        : vscode.l10n.t(
+            'WikiPreviewer: Edit conflict detected; the local and latest site versions were written to the editor. Resolve the markers and submit again.',
+          ),
     );
   }
 
@@ -666,6 +789,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     markSaved,
     markSaveFailed,
     handleConflict,
+    resolveInMergeEditor,
     confirmSaved,
     registerWiki,
     query,

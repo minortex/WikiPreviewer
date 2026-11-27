@@ -58,6 +58,10 @@
       {
         "command": "wiki-previewer.restoreDraft",
         "title": "%command.restoreDraft.title%"
+      },
+      {
+        "command": "wiki-previewer.openMergeEditor",
+        "title": "%command.openMergeEditor.title%"
       }
     ],
     "configuration": {

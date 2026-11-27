@@ -33,6 +33,14 @@ const vscodeMock = {
   },
   WorkspaceEdit,
   Range,
+  Uri: {file: fsPath => ({fsPath})},
+  // Must exist when the module is imported: `__importStar` only binds the keys
+  // the mock has at load time.
+  commands: {
+    // Mirrors `filterInternal`: true hides underscore-prefixed commands.
+    getCommands: async filterInternal => (filterInternal ? [] : []),
+    executeCommand: async () => undefined,
+  },
 };
 const loadModule = Module._load;
 Module._load = function (request, parent, isMain) {
@@ -222,6 +230,72 @@ test('an edit conflict writes git-style markers into the open document', async (
   assert.match(applied.text, /远端内容/);
   assert.equal(manager.get('s1')?.revid, 42);
   assert.equal(manager.get('s1')?.basetimestamp, '2026-11-10T00:00:00Z');
+  fs.rmSync(dir, {recursive: true, force: true});
+});
+
+test('an edit conflict keeps markers and opens the merge editor only on demand', async () => {
+  const {dir, fsPath, manager, controller, vscode} = fixture();
+  const text = '首行\n本地内容\n尾行\n';
+  const remoteText = '首行\n远端内容\n尾行\n';
+  const basePath = `${fsPath}.base`;
+  fs.writeFileSync(basePath, '首行\n原始内容\n尾行\n', 'utf8');
+  manager.get('s1').basePath = basePath;
+
+  const calls = [];
+  const probed = [];
+  vscode.commands = {
+    getCommands: async filterInternal => {
+      probed.push(filterInternal);
+      return filterInternal ? [] : ['_open.mergeEditor'];
+    },
+    executeCommand: async (id, args) => {
+      calls.push({id, args});
+    },
+  };
+  vscode.workspace.textDocuments = [
+    {
+      uri: {fsPath},
+      getText: () => text,
+      positionAt: offset => ({offset}),
+    },
+  ];
+  let applied;
+  vscode.workspace.applyEdit = async edit => {
+    applied = edit;
+    return true;
+  };
+  const defaultCommands = vscode.commands;
+  try {
+    await controller.handleConflict({
+      type: 'conflict',
+      sessionId: 's1',
+      remoteText,
+      remoteRevid: 42,
+      remoteTimestamp: '2026-11-10T00:00:00Z',
+    });
+
+    // The user gets markers plus a manual entry point, like a git conflict.
+    assert.match(applied.text, /<<<<<<< VSCode local version/);
+    assert.equal(calls.length, 0);
+    assert.equal(manager.get('s1')?.mergePending, true);
+    assert.equal(fs.readFileSync(`${fsPath}.local`, 'utf8'), text);
+    assert.equal(fs.readFileSync(`${fsPath}.remote`, 'utf8'), remoteText);
+
+    const opened = await controller.resolveInMergeEditor('s1');
+
+    assert.equal(opened, true);
+    assert.deepEqual(probed, [undefined]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].id, '_open.mergeEditor');
+    const {base, input1, input2, output} = calls[0].args;
+    assert.equal(base.fsPath, basePath);
+    assert.equal(output.fsPath, fsPath);
+    assert.equal(input1.uri.fsPath, `${fsPath}.remote`);
+    assert.equal(input2.uri.fsPath, `${fsPath}.local`);
+    assert.match(input1.title, /rev 42/);
+  } finally {
+    vscode.commands = defaultCommands;
+  }
   fs.rmSync(dir, {recursive: true, force: true});
 });
 

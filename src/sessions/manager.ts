@@ -5,6 +5,8 @@ import type {SessionStore, StoredSession} from './store';
 
 export interface SessionMeta {
   fsPath: string;
+  /** Snapshot of the text the session started from, used as the merge base. */
+  basePath?: string;
   sockets: Set<SocketLike>;
   title: string;
   wiki: WikiRecord;
@@ -19,6 +21,10 @@ export interface SessionMeta {
   originalHash?: string;
   /** Close the browser page after the save is confirmed. */
   closePageOnConfirm?: boolean;
+  /** A conflict is pending and its merge inputs are on disk. */
+  mergePending?: boolean;
+  /** Label of the latest site revision, used by the merge editor. */
+  mergeRemoteLabel?: string;
 }
 
 export class SessionManager {
@@ -35,6 +41,7 @@ export class SessionManager {
     for (const entry of this.store.load()) {
       const meta: SessionMeta = {
         fsPath: entry.fsPath,
+        basePath: entry.basePath,
         sockets: new Set(),
         title: entry.title,
         wiki: entry.wiki,
@@ -50,6 +57,8 @@ export class SessionManager {
         awaitingConfirm: false,
         originalHash: entry.originalHash,
         closePageOnConfirm: entry.closePageOnConfirm === true,
+        mergePending: entry.mergePending === true,
+        mergeRemoteLabel: entry.mergeRemoteLabel,
       };
       this.sessions.set(entry.sessionId, meta);
       this.byPath.set(meta.fsPath, entry.sessionId);
@@ -69,6 +78,7 @@ export class SessionManager {
     return {
       sessionId,
       fsPath: meta.fsPath,
+      basePath: meta.basePath,
       title: meta.title,
       wiki: meta.wiki,
       revid: meta.revid,
@@ -81,6 +91,8 @@ export class SessionManager {
       awaitingConfirm: meta.awaitingConfirm,
       originalHash: meta.originalHash,
       closePageOnConfirm: meta.closePageOnConfirm,
+      mergePending: meta.mergePending,
+      mergeRemoteLabel: meta.mergeRemoteLabel,
     };
   }
 

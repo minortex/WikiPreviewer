@@ -10,6 +10,7 @@
   "command.openPage.title": "WikiPreviewer: 在浏览器中打开当前条目",
   "command.closeSession.title": "WikiPreviewer: 关闭当前编辑会话",
   "command.restoreDraft.title": "WikiPreviewer: 恢复编辑草稿",
+  "command.openMergeEditor.title": "WikiPreviewer: 在合并编辑器中解决冲突",
   "config.title": "WikiPreviewer",
   "config.port.description": "本地 WebSocket 端口，需与用户脚本中的 WS_URL 一致。",
   "config.tempDir.description": "源码落盘目录。留空则使用用户缓存目录：$XDG_CACHE_HOME/wiki-previewer-edit（Linux）、~/Library/Caches/wiki-previewer-edit（macOS）、%LOCALAPPDATA%\\wiki-previewer-edit（Windows）。",
